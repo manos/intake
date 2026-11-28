@@ -6,11 +6,6 @@ import SwiftUI
   @AppStorage("appearance.accent") private var accent: AppAccent = .purple
   private var appearance = AppearancePreferences()
   @Environment(\.scenePhase) private var phase
-  private var showingMessage: SwiftUI.Binding<Bool> {
-    SwiftUI.Binding(
-      get: { model.message != nil },
-      set: { visible in if !visible { model.message = nil } })
-  }
   private var mainTabs: some View {
     TabView {
       TodayView().tabItem { Label("Today", systemImage: "clock") }
@@ -38,11 +33,7 @@ import SwiftUI
       .environmentObject(model).environment(\.journalPalette, appearance.palette)
       .foregroundColor(JournalPalette.color(appearance.text))
       .tint(JournalPalette.color(appearance.accent) ?? accent.color)
-      .alert("Intake", isPresented: showingMessage) {
-        Button("OK") { model.message = nil }
-      } message: {
-        Text(model.message ?? "")
-      }
+      .modifier(JournalMessageAlert(model: model))
       .onChange(of: phase, initial: true) { _, p in model.lifecycle(p == .active) }
       .task(
         id: phase == .active && model.signedIn && model.state.connectionEnabled
@@ -55,6 +46,32 @@ import SwiftUI
         }
       }
     }
+  }
+}
+
+private struct JournalMessageAlert: ViewModifier {
+  @ObservedObject var model: JournalModel
+  @State private var presented: Notice?
+
+  private struct Notice: Identifiable {
+    let id = UUID()
+    let text: String
+  }
+
+  func body(content: Content) -> some View {
+    content
+      .alert(item: $presented) { notice in
+        Alert(
+          title: Text("Intake"), message: Text(notice.text), dismissButton: .default(Text("OK")))
+      }
+      .task(id: presented == nil && model.message != nil) {
+        // SwiftUI may reset an alert binding during a view update. Dismissal
+        // writes only local state; consume the next pending message separately.
+        await Task.yield()
+        guard !Task.isCancelled, presented == nil, let text = model.message else { return }
+        presented = Notice(text: text)
+        model.message = nil
+      }
   }
 }
 
