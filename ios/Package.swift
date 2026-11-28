@@ -10,6 +10,7 @@ let package = Package(
     .target(name: "IntakeKit", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
     .testTarget(
       name: "IntakeKitTests", dependencies: ["IntakeKit"], resources: [.copy("Fixtures")]),
+    .testTarget(name: "AccountFlowTests", dependencies: ["IntakeKit"]),
   ],
   swiftLanguageModes: [.v5]
 )

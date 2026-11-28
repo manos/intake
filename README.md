@@ -20,6 +20,8 @@ Use **Settings → Items → Sort items** to drag items into your preferred orde
 
 **Existing user?** Open **Settings → Sync → Connect to server** and enter your Intake credentials. A fresh phone downloads your existing journal and settings. If you already logged things on the phone, choose **Sync this journal** to merge both histories. Only conflicting records need a choice. Browser edits that never synced can be exported as JSON and imported on the phone. Record IDs and original entry times survive migration.
 
+If the journal on your phone is already linked to one account, signing in to a different account offers **Open separate journal**. The original stays on your phone, including unsynced edits. Sign back in with its original server address and username to reopen it. Entries are never copied between accounts by switching.
+
 Pull down and release on **Today** to reload the local journal and sync when the connection is enabled. The upper-right cloud is green when connected, or gray and slashed when disconnected. Automatic sync never inserts a status row. Connection details are in **Settings → Sync**; signed-out and local-only journals show no cloud.
 
 Tap the green cloud to disconnect this journal on this iPhone without signing out. Local changes wait on the device, even after reopening the app. Tap the slashed cloud to reconnect and sync them. If the server is temporarily unreachable, the same button retries the connection.

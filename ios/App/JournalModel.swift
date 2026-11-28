@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor final class JournalModel: ObservableObject {
   @Published private(set) var state = JournalState()
   private(set) var display = JournalDisplay(JournalState())
-  @Published private(set) var todayKey = JournalTime.day(.now, settings: Settings())
+  @Published private(set) var todayKey = JournalTime.day(.now, settings: IntakeKit.Settings())
   func updateToday() {
     let key = JournalTime.day(.now, settings: state.settings)
     if todayKey != key {
@@ -17,8 +17,13 @@ import SwiftUI
   @Published private(set) var busy = false
   @Published private(set) var ready = false
   @Published private(set) var signedIn = false
+  var canDeleteAccount: Bool {
+    signedIn && state.connectionEnabled && foregroundTask == nil && !exporting
+  }
   @Published private(set) var backupEnabled = true
-  private let backupPolicy = DeviceBackupPolicy()
+  private let defaults: UserDefaults
+  private let storageDirectory: URL?
+  private let backupPolicy: DeviceBackupPolicy
   @Published private var presence = ServerPresence()
   var cloudConnected: Bool? {
     guard signedIn, let binding = state.binding else { return nil }
@@ -40,6 +45,10 @@ import SwiftUI
   struct Candidate: Identifiable {
     let id = UUID()
     let server: Server, profile: Profile, token: String, signup: Bool
+    func switchesAccount(from binding: IntakeKit.Binding?) -> Bool {
+      guard let binding else { return false }
+      return binding.origin != server.origin.absoluteString || binding.account != profile.id
+    }
   }
   private var file: URL?
   private var journal: Journal?
@@ -50,7 +59,10 @@ import SwiftUI
   @Published private var exporting = false
   private var active = true, resync = false
 
-  init() {
+  init(directory: URL? = nil, defaults: UserDefaults = .standard) {
+    self.storageDirectory = directory
+    self.defaults = defaults
+    self.backupPolicy = DeviceBackupPolicy(defaults: defaults)
     open()
     network.pathUpdateHandler = { [weak self] path in
       let offline = path.status == .unsatisfied
@@ -65,9 +77,11 @@ import SwiftUI
   func open() {
     do {
       let fm = FileManager.default
-      let dir = try fm.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-      ).appendingPathComponent("Journal", isDirectory: true)
+      let dir =
+        try storageDirectory
+        ?? fm.url(
+          for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("Journal", isDirectory: true)
       try fm.createDirectory(
         at: dir, withIntermediateDirectories: true,
         attributes: [.protectionKey: FileProtectionType.complete])
@@ -76,7 +90,7 @@ import SwiftUI
       let url = dir.appendingPathComponent("intake.sqlite3")
       file = url
       journal = try Journal(
-        file: url, profile: UserDefaults.standard.string(forKey: "activeJournal") ?? "local")
+        file: url, profile: defaults.string(forKey: "activeJournal") ?? "local")
       try refresh()
       ready = true
     } catch { message = error.localizedDescription }
@@ -119,8 +133,19 @@ import SwiftUI
       retry?.cancel()
     }
   }
-  private func foregroundWork(_ work: @escaping () async throws -> Void) {
-    guard !busy else { return }
+  private func foregroundWork(
+    interruptSync: Bool = false, _ work: @escaping () async throws -> Void
+  ) {
+    guard foregroundTask == nil, !busy || (interruptSync && syncTask != nil) else {
+      message = "Another operation is in progress. Try again when it finishes."
+      return
+    }
+    let interrupted = interruptSync ? syncTask : nil
+    if interruptSync {
+      retry?.cancel()
+      resync = false
+      interrupted?.cancel()
+    }
     busy = true
     foregroundTask = Task {
       defer {
@@ -132,6 +157,10 @@ import SwiftUI
         }
       }
       do {
+        if let interrupted { _ = await interrupted.value }
+        if interruptSync && !active {
+          throw Problem.message("Return to the app and confirm the action again.")
+        }
         try await work()
         try refresh()
       } catch { message = error.localizedDescription }
@@ -162,7 +191,9 @@ import SwiftUI
       let (profile, token) = try await server.authenticate(
         username: name, password: password, signup: signup, timezone: self.state.settings.timezone)
       let c = Candidate(server: server, profile: profile, token: token, signup: signup)
-      if self.state.binding == nil && self.state.hasLocalData {
+      if c.switchesAccount(from: self.state.binding)
+        || (self.state.binding == nil && self.state.hasLocalData)
+      {
         self.candidate = c
       } else {
         try await self.link(c)
@@ -231,7 +262,7 @@ import SwiftUI
       }
     }
     journal = target
-    UserDefaults.standard.set(target.profile, forKey: "activeJournal")
+    defaults.set(target.profile, forKey: "activeJournal")
     undo = nil
     syncStatus = ""
     try refresh()
@@ -404,7 +435,7 @@ import SwiftUI
       }
       if active && !Task.isCancelled { presence.finishedSync(server: b.key, succeeded: completed) }
       syncTask = nil
-      busy = false
+      busy = foregroundTask != nil
       if reload { try? refresh() }
       if let wait, active, state.connectionEnabled {
         resync = false
@@ -445,10 +476,13 @@ import SwiftUI
       if let token { try? await Server(b.origin).logout(token: token, account: b.account) }
     }
   }
-  func deleteAccount() {
-    guard state.connectionEnabled, let b = state.binding, let journal else { return }
+  func deleteAccount(expected b: IntakeKit.Binding) {
+    guard canDeleteAccount, state.binding == b, let journal else {
+      message = "Sign in and connect to the server to delete this account."
+      return
+    }
     let keepLocal = state.keepLocalCopy
-    foregroundWork {
+    foregroundWork(interruptSync: true) {
       guard let token = try DeviceSession.load(b.key) else {
         throw Problem.message("Sign in to delete this server account.")
       }
@@ -457,13 +491,21 @@ import SwiftUI
         throw Problem.message("Update this Intake server to enable account deletion.")
       }
       _ = try await server.me(token, account: b.account)
+      guard self.active, self.state.binding == b else {
+        throw Problem.message("Return to this account and confirm deletion again.")
+      }
       try journal.deletionAttempt(keepLocal: keepLocal)
       try self.refresh()
       try await server.deleteAccount(token: token, account: b.account)
       try journal.disconnectAfterDeletion(keepLocal: keepLocal)
-      try DeviceSession.set(b.key, nil)
+      try self.refresh()
       self.undo = nil
-      self.syncStatus = ""
+      self.syncStatus = "Server account deleted"
+      try DeviceSession.set(b.key, nil)
+      self.message =
+        keepLocal
+        ? "Server account deleted. You’re signed out. Your journal is still on this iPhone."
+        : "Server account deleted. You’re signed out and its journal was removed from this iPhone."
     }
   }
   func finishOnPhone(keepLocal: Bool) {
@@ -475,7 +517,7 @@ import SwiftUI
       self.syncStatus = ""
     }
   }
-  func updateSettings(_ p: Settings) {
+  func updateSettings(_ p: IntakeKit.Settings) {
     guard let journal else { return }
     if let b = state.binding {
       guard state.connectionEnabled else {

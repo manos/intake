@@ -55,7 +55,7 @@ jobs:
         run: |
           # Open the package's test scheme, rather than the app's dependency scheme.
           package="$(mktemp -d)"
-          for part in Package.swift Package.resolved Sources Tests; do
+          for part in App Package.swift Package.resolved Sources Tests; do
             ln -s "$GITHUB_WORKSPACE/ios/$part" "$package/$part"
           done
           cd "$package"

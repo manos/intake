@@ -88,6 +88,7 @@ struct SettingsView: View {
   @State var password = ""
   @State private var connecting = false
   @State var register = false
+  @State private var deleteTarget: IntakeKit.Binding?
   @State var supportsSignup = false
   @State var importing = false
   @State var exporting = false
@@ -167,10 +168,19 @@ struct SettingsView: View {
             }
           }
           if let c = m.candidate {
-            Text(
-              "Sync this journal with \(c.profile.username) on \(c.server.origin.absoluteString)? Entries on this iPhone will be sent there."
-            )
-            Button("Sync this journal") { m.approveMerge() }.disabled(m.busy)
+            if let previous = m.state.binding, c.switchesAccount(from: previous) {
+              Text(
+                "Open the journal for \(c.profile.username) on \(c.server.origin.absoluteString)?")
+              Text(
+                "Your \(previous.username) journal stays on this iPhone. Its entries won’t be sent to the other account. Sign back in to \(previous.address) as \(previous.username) to reopen it."
+              )
+              Button("Open separate journal") { m.approveMerge() }.disabled(m.busy)
+            } else {
+              Text(
+                "Sync this journal with \(c.profile.username) on \(c.server.origin.absoluteString)? Entries on this iPhone will be sent there."
+              )
+              Button("Sync this journal") { m.approveMerge() }.disabled(m.busy)
+            }
             Button("Cancel") {
               m.candidate = nil
               connecting = false
@@ -191,7 +201,9 @@ struct SettingsView: View {
             Text("Include this iPhone’s journals in device backups when iCloud Backup is on.").font(
               .caption)
           }
-          if let account = m.state.binding { ServerDeletionActions(account: account) }
+          if let account = m.state.binding {
+            ServerDeletionActions { deleteTarget = account }
+          }
           ForEach(m.display.competingDays.keys.sorted(), id: \.self) { day in
             Text("Choose the Daily Journal entry for \(day)").font(.headline)
             ForEach(m.display.competingDays[day] ?? []) { r in
@@ -312,6 +324,22 @@ struct SettingsView: View {
           }
         }
       }.navigationTitle("Settings")
+        .alert(
+          "Delete server account?",
+          isPresented: .init(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
+          presenting: deleteTarget
+        ) { account in
+          Button("Permanently delete server account", role: .destructive) {
+            m.deleteAccount(expected: account)
+          }
+          Button("Cancel", role: .cancel) {}
+        } message: { account in
+          Text(
+            "Deletes \(account.username) on \(account.origin), including its server journal, and signs out all devices. "
+              + (m.state.keepLocalCopy
+                ? "This iPhone keeps a local-only copy."
+                : "Also erases this journal and unsynced entries on this iPhone."))
+        }
         .onAppear {
           timezone = m.state.settings.timezone
           boundary = m.state.settings.day_start
@@ -365,12 +393,10 @@ struct SettingsView: View {
 }
 
 private struct ServerDeletionActions: View {
-  let account: IntakeKit.Binding
+  let requestDeletion: () -> Void
   @EnvironmentObject private var m: JournalModel
-  @State private var confirmDelete = false
-  init(account: IntakeKit.Binding) { self.account = account }
   var body: some View {
-    if let choice = m.state.deletionChoice {
+    if let choice = m.state.deletionChoice, !m.busy {
       Text(
         "The server’s deletion response was not confirmed. You can finish on this iPhone without sending another request."
       )
@@ -383,19 +409,9 @@ private struct ServerDeletionActions: View {
       Button("Stay connected") { m.change { try $0.deletionAttempt(keepLocal: nil) } }
         .disabled(m.busy)
     }
-    Button("Delete server account", role: .destructive) { confirmDelete = true }
-      .disabled(!m.signedIn || !m.state.connectionEnabled || m.busy)
-      .confirmationDialog(
-        "Delete \(account.username) on \(account.origin)?",
-        isPresented: $confirmDelete, titleVisibility: .visible
-      ) {
-        Button("Permanently delete server account", role: .destructive) { m.deleteAccount() }
-      } message: {
-        Text(
-          "Deletes the server journal and signs out all devices. "
-            + (m.state.keepLocalCopy
-              ? "This iPhone keeps a local-only copy."
-              : "Also erases this journal and unsynced entries on this iPhone."))
-      }
+    if m.signedIn {
+      Button("Delete server account", role: .destructive, action: requestDeletion)
+        .disabled(!m.canDeleteAccount)
+    }
   }
 }
